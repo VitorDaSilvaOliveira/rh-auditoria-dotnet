@@ -1,0 +1,99 @@
+name: Release e deploy
+
+# Criar uma tag (git tag v1.2.0 && git push origin v1.2.0) dispara:
+#   testes -> pacote para IIS (zip versionado) -> GitHub Release -> deploy no IIS (com aprovação manual)
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: 'Versão (ex.: 1.2.0) para gerar o pacote sem criar tag'
+        required: true
+
+permissions:
+  contents: write          # criar a Release
+
+concurrency:
+  group: release           # nunca dois deploys ao mesmo tempo
+  cancel-in-progress: false
+
+env:
+  VERSAO: ${{ github.event_name == 'push' && github.ref_name || format('v{0}', inputs.versao) }}
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet test RhAuditoria.sln --configuration Release
+
+  pacote:
+    needs: testes                      # sem teste verde, não existe pacote
+    runs-on: windows-latest
+    outputs:
+      arquivo: ${{ steps.zip.outputs.arquivo }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Publicar para IIS (gera o web.config do ASP.NET Core Module)
+        shell: pwsh
+        run: |
+          $numero = "${{ env.VERSAO }}".TrimStart('v')
+          dotnet publish src/RhAuditoria.Api/RhAuditoria.Api.csproj -c Release -o publicacao `
+            -p:Version=$numero -p:InformationalVersion="$numero+${{ github.sha }}"
+
+      - name: Compactar
+        id: zip
+        shell: pwsh
+        run: |
+          $arquivo = "rh-auditoria-${{ env.VERSAO }}.zip"
+          Compress-Archive -Path publicacao/* -DestinationPath $arquivo
+          "arquivo=$arquivo" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pacote
+          path: ${{ steps.zip.outputs.arquivo }}
+          retention-days: 30
+
+      - name: Criar GitHub Release com o pacote
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ env.VERSAO }}" "${{ steps.zip.outputs.arquivo }}" --title "${{ env.VERSAO }}" --generate-notes
+
+  deploy-iis:
+    needs: pacote
+    # Só roda quando o repositório tiver um servidor configurado (variável DEPLOY_IIS = true).
+    if: vars.DEPLOY_IIS == 'true'
+    # Runner instalado no próprio servidor Windows/IIS (ou na rede dele), com os rótulos abaixo.
+    runs-on: [self-hosted, windows, iis]
+    # Ambiente "producao" com "Required reviewers" nas configurações do repositório:
+    # o job PARA e espera alguém aprovar no GitHub antes de mexer no servidor.
+    environment:
+      name: producao
+      url: ${{ vars.URL_PRODUCAO }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: pacote
+
+      - name: Deploy com backup, health check e rollback
+        shell: powershell
+        run: |
+          .\scripts\deploy-iis.ps1 `
+            -Pacote "${{ needs.pacote.outputs.arquivo }}" `
+            -PastaSite "${{ vars.PASTA_SITE }}" `
+            -PoolIIS "${{ vars.POOL_IIS }}" `
+            -UrlHealth "${{ vars.URL_PRODUCAO }}/health"

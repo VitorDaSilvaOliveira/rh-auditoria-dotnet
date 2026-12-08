@@ -1,0 +1,52 @@
+### Roteiro de demonstração (VS Code REST Client / Visual Studio / Rider)
+@api = http://localhost:5062
+@senha = Senha@123
+
+### 1) Ana (colaboradora) entra
+# @name loginAna
+POST {{api}}/auth/login
+Content-Type: application/json
+
+{ "login": "ana.silva", "senha": "{{senha}}" }
+
+### 2) Ana pede 90 min de hora extra
+# @name criada
+POST {{api}}/solicitacoes
+Authorization: Bearer {{loginAna.response.body.token}}
+Content-Type: application/json
+
+{ "data": "2026-12-04", "minutos": 90, "motivo": "Inventário do cliente estendeu o turno" }
+
+### 3) Ana tenta aprovar a própria -> 403
+POST {{api}}/solicitacoes/{{criada.response.body.id}}/aprovar
+Authorization: Bearer {{loginAna.response.body.token}}
+
+### 4) Bruno (gestor imediato) entra
+# @name loginBruno
+POST {{api}}/auth/login
+Content-Type: application/json
+
+{ "login": "bruno.gestor", "senha": "{{senha}}" }
+
+### 5) Bruno vê a fila da equipe (podeDecidir = true)
+GET {{api}}/solicitacoes
+Authorization: Bearer {{loginBruno.response.body.token}}
+
+### 6) Bruno aprova
+POST {{api}}/solicitacoes/{{criada.response.body.id}}/aprovar
+Authorization: Bearer {{loginBruno.response.body.token}}
+
+### 7) Trilha da solicitação: INSERT por ana.silva, UPDATE Pendente -> Aprovada por bruno.gestor
+GET {{api}}/auditoria/Solicitacoes/{{criada.response.body.id}}
+Authorization: Bearer {{loginBruno.response.body.token}}
+
+### 8) Bruno promove a Ana (só o que mudou vai para a trilha; salário aparece como ***)
+PUT {{api}}/funcionarios/3
+Authorization: Bearer {{loginBruno.response.body.token}}
+Content-Type: application/json
+
+{ "cargo": "Analista de Logística Sênior", "setor": "Logística", "salario": 5900, "ativo": true }
+
+### 9) Trilha do funcionário
+GET {{api}}/auditoria/Funcionarios/3
+Authorization: Bearer {{loginBruno.response.body.token}}

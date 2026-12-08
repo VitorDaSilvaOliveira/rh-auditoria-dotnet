@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-e-testes:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restaurar pacotes
+        run: dotnet restore RhAuditoria.sln
+
+      - name: Compilar
+        run: dotnet build RhAuditoria.sln --no-restore --configuration Release
+
+      # Testes de unidade + integração (API em memória com SQLite): não precisam de serviço externo
+      - name: Testes
+        run: >
+          dotnet test RhAuditoria.sln --no-build --configuration Release
+          --logger "trx;LogFileName=resultado.trx"
+          --collect:"XPlat Code Coverage"
+          --results-directory ./resultados-testes
+
+      - name: Publicar resultado dos testes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: resultados-testes
+          path: ./resultados-testes
+
+  front:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: front
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: front/package-lock.json
+
+      - name: Instalar dependências
+        run: npm ci
+
+      - name: Checar tipos (vue-tsc)
+        run: npx nuxt typecheck
+
+      # Lógica do calendário + componentes (Vitest + Vue Test Utils, sem navegador)
+      - name: Testes
+        run: npm test
+
+      - name: Build
+        run: npm run build
